@@ -4,6 +4,7 @@
 // higher WITHOUT excluding far ones — which is what a multi-city roadtrip needs.
 
 import type { Category } from '../types'
+import { getCloudApi } from './cloud'
 
 export interface GeoResult {
   name: string
@@ -65,6 +66,21 @@ function toResult(f: any): GeoResult | null {
   }
 }
 
+async function fetchFeatures(qs: string): Promise<any[]> {
+  const read = async (url: string) => {
+    const res = await fetch(url, { headers: { Accept: 'application/json' } })
+    if (!res.ok) throw new Error(`Search failed (${res.status})`)
+    return ((await res.json())?.features ?? []) as any[]
+  }
+  // Prefer the same-origin proxy (works even when the browser can't reach Photon
+  // directly — regional block / privacy blocker); fall back to Photon directly.
+  try {
+    return await read(`${getCloudApi()}/api/geocode?${qs}`)
+  } catch {
+    return await read(`https://photon.komoot.io/api/?${qs}`)
+  }
+}
+
 export async function searchPlaces(query: string, near?: Proximity): Promise<GeoResult[]> {
   const params = new URLSearchParams({ q: query, limit: '10' })
   // Bias ranking toward the trip (nearby first), but don't restrict the area.
@@ -72,12 +88,7 @@ export async function searchPlaces(query: string, near?: Proximity): Promise<Geo
     params.set('lat', String(near.lat))
     params.set('lon', String(near.lng))
   }
-  const res = await fetch(`https://photon.komoot.io/api/?${params.toString()}`, {
-    headers: { Accept: 'application/json' },
-  })
-  if (!res.ok) throw new Error(`Search failed (${res.status})`)
-  const data = await res.json()
-  const results = ((data?.features ?? []) as any[])
+  const results = (await fetchFeatures(params.toString()))
     .map(toResult)
     .filter((r): r is GeoResult => !!r)
 

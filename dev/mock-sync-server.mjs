@@ -44,7 +44,19 @@ http
     if (req.method === 'OPTIONS') return send(res, 204, {})
     let body = ''
     req.on('data', (c) => (body += c))
-    req.on('end', () => {
+    req.on('end', async () => {
+      // Geocode proxy (GET) — mirrors api/geocode.ts so local dev matches prod.
+      if ((req.url || '').startsWith('/api/geocode')) {
+        try {
+          const qs = (req.url || '').split('?')[1] || ''
+          const r = await fetch(`https://photon.komoot.io/api/?${qs}`, {
+            headers: { 'User-Agent': 'travel-journal dev', Accept: 'application/json' },
+          })
+          return send(res, r.ok ? 200 : 502, await r.json())
+        } catch (e) {
+          return send(res, 502, { ok: false, error: String(e) })
+        }
+      }
       let b = {}
       try {
         b = JSON.parse(body || '{}')
