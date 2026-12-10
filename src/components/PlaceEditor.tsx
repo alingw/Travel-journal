@@ -38,12 +38,23 @@ function EditorForm({
   onClose: () => void
 }) {
   const trip = useTrip((s) => s.trip)
+  const places = useTrip((s) => s.places)
   const addPlace = useTrip((s) => s.addPlace)
   const updatePlace = useTrip((s) => s.updatePlace)
   const assignToDay = useTrip((s) => s.assignToDay)
   const moveToWishlist = useTrip((s) => s.moveToWishlist)
   const deletePlace = useTrip((s) => s.deletePlace)
   const days = tripDays(trip)
+
+  // Proximity bias for search: the centroid of places already pinned on this trip.
+  const near = (() => {
+    const pts = places.filter((p) => typeof p.lat === 'number' && typeof p.lng === 'number')
+    if (!pts.length) return undefined
+    return {
+      lat: pts.reduce((s, p) => s + (p.lat as number), 0) / pts.length,
+      lng: pts.reduce((s, p) => s + (p.lng as number), 0) / pts.length,
+    }
+  })()
 
   // Seeded from the place being edited (or blanks + defaultDay for a new one).
   const [name, setName] = useState(editing?.name ?? '')
@@ -84,7 +95,7 @@ function EditorForm({
     setSearching(true)
     const t = setTimeout(async () => {
       try {
-        setResults(await searchPlaces(query, trip?.baseCity))
+        setResults(await searchPlaces(query, near))
       } catch {
         setResults([])
       } finally {
@@ -92,7 +103,8 @@ function EditorForm({
       }
     }, 450)
     return () => clearTimeout(t)
-  }, [q, trip?.baseCity])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, near?.lat, near?.lng])
 
   async function pick(r: GeoResult) {
     setName(r.name)

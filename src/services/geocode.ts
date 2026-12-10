@@ -1,6 +1,7 @@
-// Place search via OpenStreetMap Nominatim (free, no key).
-// Personal-use friendly; we keep volume low and send a descriptive User-Agent-ish
-// Referer. Results carry a best-guess category so the sticker matcher has something.
+// Place search via Photon (https://photon.komoot.io) — free, no key, OSM-based.
+// Better than raw Nominatim for this app: fuzzy / partial / typo-tolerant matching,
+// POI-friendly ranking, and a PROXIMITY bias (lat/lon) that ranks nearby results
+// higher WITHOUT excluding far ones — which is what a multi-city roadtrip needs.
 
 import type { Category } from '../types'
 
@@ -12,42 +13,80 @@ export interface GeoResult {
   category: Category
 }
 
-// Map Nominatim class/type hints to our categories.
-function guessCategory(item: any): Category {
-  const cls = (item.class ?? '').toLowerCase()
-  const type = (item.type ?? '').toLowerCase()
-  const s = `${cls} ${type}`
+/** A point to bias results toward (ranking only — far places still show). */
+export interface Proximity {
+  lat: number
+  lng: number
+}
+
+// Map Photon's osm_key / osm_value to our sticker categories.
+function guessCategory(key = '', value = ''): Category {
+  const s = `${key} ${value}`.toLowerCase()
   if (/aeroway|airport/.test(s)) return 'transport'
-  if (/hotel|hostel|motel|guest_house|tourism.*hotel/.test(s)) return 'lodging'
-  if (/restaurant|cafe|fast_food|bar|pub|food|bakery|ice_cream/.test(s)) return 'food'
-  if (/stadium|sports|pitch|theatre|cinema|arts_centre|events/.test(s)) return 'event'
-  if (/station|railway|subway|bus|transport|platform/.test(s)) return 'transport'
-  if (/museum|attraction|viewpoint|monument|memorial|artwork|gallery|zoo|park|garden|tourism/.test(s))
+  if (/hotel|hostel|motel|guest_house|camp_site|caravan/.test(s)) return 'lodging'
+  if (/restaurant|cafe|fast_food|bar|pub|food_court|bakery|ice_cream|biergarten|food/.test(s))
+    return 'food'
+  if (/stadium|sports|theatre|cinema|arts_centre|events|nightclub|casino/.test(s)) return 'event'
+  if (/railway|station|subway|tram|bus|platform|aerialway|ferry|fuel|charging/.test(s))
+    return 'transport'
+  if (
+    /museum|attraction|viewpoint|monument|memorial|artwork|gallery|zoo|aquarium|theme_park|park|garden|tourism|peak|volcano|beach|bay|waterfall|cliff|nature_reserve|castle|ruins|place_of_worship/.test(
+      s,
+    )
+  )
     return 'sight'
   return 'other'
 }
 
-function shortName(item: any): string {
-  // Nominatim's display_name is long; the first comma-segment is usually the place.
-  const dn: string = item.display_name ?? ''
-  return item.namedetails?.name || dn.split(',')[0] || dn
+function toResult(f: any): GeoResult | null {
+  const p = f?.properties ?? {}
+  const coords = f?.geometry?.coordinates
+  if (!Array.isArray(coords) || coords.length < 2) return null
+  const [lng, lat] = coords
+  const name =
+    p.name ||
+    [p.housenumber, p.street].filter(Boolean).join(' ') ||
+    p.city ||
+    p.town ||
+    p.village ||
+    'Unnamed place'
+  // Concise secondary line: street (if it isn't already the name), locality, region, country.
+  const street = [p.housenumber, p.street].filter(Boolean).join(' ')
+  const locality = p.city || p.town || p.village || p.county
+  const address = [street && street !== name ? street : null, locality, p.state, p.country]
+    .filter(Boolean)
+    .join(', ')
+  return {
+    name,
+    lat: Number(lat),
+    lng: Number(lng),
+    address: address || undefined,
+    category: guessCategory(p.osm_key, p.osm_value),
+  }
 }
 
-export async function searchPlaces(query: string, near?: string): Promise<GeoResult[]> {
-  const q = near ? `${query}, ${near}` : query
-  const url =
-    'https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&namedetails=1&limit=6&q=' +
-    encodeURIComponent(q)
-  const res = await fetch(url, {
+export async function searchPlaces(query: string, near?: Proximity): Promise<GeoResult[]> {
+  const params = new URLSearchParams({ q: query, limit: '10' })
+  // Bias ranking toward the trip (nearby first), but don't restrict the area.
+  if (near && Number.isFinite(near.lat) && Number.isFinite(near.lng)) {
+    params.set('lat', String(near.lat))
+    params.set('lon', String(near.lng))
+  }
+  const res = await fetch(`https://photon.komoot.io/api/?${params.toString()}`, {
     headers: { Accept: 'application/json' },
   })
   if (!res.ok) throw new Error(`Search failed (${res.status})`)
-  const items = (await res.json()) as any[]
-  return items.map((it) => ({
-    name: shortName(it),
-    lat: parseFloat(it.lat),
-    lng: parseFloat(it.lon),
-    address: (it.display_name as string)?.split(',').slice(1, 4).join(',').trim(),
-    category: guessCategory(it),
-  }))
+  const data = await res.json()
+  const results = ((data?.features ?? []) as any[])
+    .map(toResult)
+    .filter((r): r is GeoResult => !!r)
+
+  // De-dupe near-identical hits (same name + ~same spot).
+  const seen = new Set<string>()
+  return results.filter((r) => {
+    const key = `${r.name.toLowerCase()}|${r.lat.toFixed(3)}|${r.lng.toFixed(3)}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
